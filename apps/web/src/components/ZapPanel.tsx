@@ -16,6 +16,9 @@ import { StockLogo } from "@/components/StockLogo";
 import { gasWithHeadroom } from "@/lib/gas";
 import { DATA_SUFFIX } from "@/lib/builderCode";
 
+/** Used if our own estimate fails: a Mag 7 buy uses about 2.5M gas, and you only pay for what is used. */
+const ZAP_FALLBACK_GAS = 3_500_000n;
+
 /** One stock in the basket, for the cost breakdown. Prices in USD per token. */
 export interface ZapPart {
   symbol: string;
@@ -155,7 +158,7 @@ export function ZapPanel({
       args: [basket, units, limit, address, pools, deadline] as const,
     };
     setEstimating(true);
-    const gas = await gasWithHeadroom(client, address, request);
+    const gas = await gasWithHeadroom(client, address, request, ZAP_FALLBACK_GAS);
     setEstimating(false);
     writeContract({ ...request, gas, dataSuffix: DATA_SUFFIX });
   }
