@@ -2,7 +2,7 @@
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
-import { WagmiProvider, createConfig, http } from "wagmi";
+import { WagmiProvider, createConfig, fallback, http } from "wagmi";
 import { base } from "wagmi/chains";
 import { injected } from "@wagmi/core";
 import { baseAccount } from "wagmi/connectors/baseAccount";
@@ -14,7 +14,10 @@ export const wagmiConfig = createConfig({
     baseAccount({ appName: "Punnet", appLogoUrl: "https://punnet.lopeselio.online/icon.svg" }),
     injected(),
   ],
-  transports: { [base.id]: http(process.env.NEXT_PUBLIC_BASE_RPC_URL) },
+  // Base's public RPC rate-limits busy pages, which made gas estimates fail; fall back to a second public node.
+  transports: {
+    [base.id]: fallback([http(process.env.NEXT_PUBLIC_BASE_RPC_URL), http("https://base-rpc.publicnode.com")]),
+  },
   ssr: true,
 });
 
