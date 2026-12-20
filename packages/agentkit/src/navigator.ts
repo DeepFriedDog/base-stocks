@@ -92,36 +92,50 @@ export function summarizeNavigatorCheck(raw: NavigatorSwapCheck) {
 }
 
 /**
- * Opt-in pre-trade guard for a basket swap.
- * Throws if NAVigator returns `block` for any component.
- * Returns a warning (and does not throw) if NAVigator is unreachable, so trades still go through.
+ * Opt-in pre-trade guard for a basket swap. Each component is checked at its own USD notional
+ * (from the zap quote — Mag7 weights are not equal).
+ *
+ * Throws if any fulfilled check returns `block`. Network/timeout failures do not hide a `block`:
+ * `Promise.allSettled` inspects every fulfilled result first. Only if nothing blocked does a
+ * failed request become a fail-open warning so trades still go through.
  */
 export async function enforceNavigatorGuard(
-  components: { symbol: string }[],
+  components: { symbol: string; sizeUsd: number }[],
   side: "buy" | "sell",
-  sizeUsd: number,
   fetchFn?: typeof fetch,
 ): Promise<string | undefined> {
-  try {
-    const n = Math.max(components.length, 1);
-    const per = sizeUsd / n;
-    const checks = await Promise.all(components.map((c) => checkNavigatorSwap(c.symbol, side, per, fetchFn)));
-    const blocked = checks.filter((c) => c.verdict === "block");
-    if (blocked.length) {
-      const details = blocked
-        .map((c) => {
-          const why = (c.reasons ?? [])
-            .filter((r) => r.level === "block")
-            .map((r) => r.text)
-            .join("; ");
-          return `${c.symbol ?? "stock"}: ${why || "block"}`;
-        })
-        .join(" | ");
-      throw new Error(`NAVigator blocked this swap (${details})`);
+  const jobs = components.filter((c) => Number.isFinite(c.sizeUsd) && c.sizeUsd > 0);
+  if (!jobs.length) return;
+
+  const settled = await Promise.allSettled(jobs.map((c) => checkNavigatorSwap(c.symbol, side, c.sizeUsd, fetchFn)));
+
+  const blocked: { symbol: string; check: NavigatorSwapCheck }[] = [];
+  const failures: string[] = [];
+  for (let i = 0; i < settled.length; i++) {
+    const r = settled[i]!;
+    const symbol = jobs[i]!.symbol;
+    if (r.status === "fulfilled") {
+      if (r.value.verdict === "block") blocked.push({ symbol, check: r.value });
+    } else {
+      const reason = r.reason;
+      failures.push(reason instanceof Error ? reason.message.split("\n")[0]! : String(reason));
     }
-  } catch (e) {
-    const msg = (e as Error).message;
-    if (msg.startsWith("NAVigator blocked")) throw e;
-    return `NAVigator unreachable (${msg.split("\n")[0]}); trade proceeded`;
+  }
+
+  if (blocked.length) {
+    const details = blocked
+      .map(({ symbol, check }) => {
+        const why = (check.reasons ?? [])
+          .filter((r) => r.level === "block")
+          .map((r) => r.text)
+          .join("; ");
+        return `${check.symbol ?? symbol}: ${why || "block"}`;
+      })
+      .join(" | ");
+    throw new Error(`NAVigator blocked this swap (${details})`);
+  }
+
+  if (failures.length) {
+    return `NAVigator unreachable (${failures[0]}); trade proceeded`;
   }
 }

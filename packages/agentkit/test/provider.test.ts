@@ -122,13 +122,13 @@ describe("navigatorGuard", () => {
   it("refuses a trade when NAVigator returns block", async () => {
     vi.stubGlobal("fetch", mockFetch(sampleGuard("block")));
     await expect(
-      enforceNavigatorGuard([{ symbol: "NVDAc" }], "buy", 1000),
+      enforceNavigatorGuard([{ symbol: "NVDAc", sizeUsd: 1000 }], "buy"),
     ).rejects.toThrow(/NAVigator blocked this swap/);
   });
 
   it("allows ok and warn verdicts", async () => {
     vi.stubGlobal("fetch", mockFetch(sampleGuard("warn")));
-    await expect(enforceNavigatorGuard([{ symbol: "NVDAc" }], "buy", 1000)).resolves.toBeUndefined();
+    await expect(enforceNavigatorGuard([{ symbol: "NVDAc", sizeUsd: 1000 }], "buy")).resolves.toBeUndefined();
   });
 
   it("fails open with a warning when NAVigator is unreachable", async () => {
@@ -138,18 +138,52 @@ describe("navigatorGuard", () => {
         throw new Error("fetch failed");
       }),
     );
-    await expect(enforceNavigatorGuard([{ symbol: "AAPLc" }, { symbol: "NVDAc" }], "sell", 500)).resolves.toMatch(
-      /NAVigator unreachable/,
-    );
+    await expect(
+      enforceNavigatorGuard(
+        [
+          { symbol: "AAPLc", sizeUsd: 300 },
+          { symbol: "NVDAc", sizeUsd: 200 },
+        ],
+        "sell",
+      ),
+    ).resolves.toMatch(/NAVigator unreachable/);
   });
 
-  it("splits USD size across basket components", async () => {
+  it("still refuses when one component is blocked and another request fails", async () => {
+    const fetch = vi.fn(async (url: string | URL | Request) => {
+      const href = String(url);
+      if (href.includes("token=NVDAc")) {
+        return new Response(JSON.stringify(sampleGuard("block", { symbol: "NVDAc" })), { status: 200 });
+      }
+      throw new Error("NAVigator timeout");
+    });
+    vi.stubGlobal("fetch", fetch);
+    await expect(
+      enforceNavigatorGuard(
+        [
+          { symbol: "AAPLc", sizeUsd: 40 },
+          { symbol: "NVDAc", sizeUsd: 160 },
+        ],
+        "buy",
+      ),
+    ).rejects.toThrow(/NAVigator blocked this swap.*NVDAc/);
+  });
+
+  it("checks each component at its zap-quoted USD notional, not an equal split", async () => {
     const fetch = mockFetch(sampleGuard("ok"));
     vi.stubGlobal("fetch", fetch);
-    await enforceNavigatorGuard([{ symbol: "AAPLc" }, { symbol: "NVDAc" }], "buy", 200);
+    await enforceNavigatorGuard(
+      [
+        { symbol: "AAPLc", sizeUsd: 27.4 },
+        { symbol: "NVDAc", sizeUsd: 172.6 },
+      ],
+      "buy",
+    );
     expect(fetch).toHaveBeenCalledTimes(2);
-    expect(String(fetch.mock.calls[0]![0])).toContain("sizeUsd=100");
-    expect(String(fetch.mock.calls[1]![0])).toContain("token=NVDAc");
+    const urls = fetch.mock.calls.map((c) => String(c[0]));
+    expect(urls.some((u) => u.includes("token=AAPLc") && u.includes("sizeUsd=27.4"))).toBe(true);
+    expect(urls.some((u) => u.includes("token=NVDAc") && u.includes("sizeUsd=172.6"))).toBe(true);
+    expect(urls.every((u) => !u.includes("sizeUsd=100"))).toBe(true);
   });
 });
 

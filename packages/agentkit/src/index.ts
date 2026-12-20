@@ -307,8 +307,8 @@ Returns the best source: the Chainlink NAV feed when fresh, otherwise the 30-min
     };
 
     if (side === "buy") {
-      const { usdcIn } = await quoteZapMint(sim, zap, basket, amount, pools);
-      const navigatorWarning = await this.maybeNavigatorGuard(b.components, "buy", Number(usdcIn) / 1e6);
+      const { usdcIn, perComponent } = await quoteZapMint(sim, zap, basket, amount, pools);
+      const navigatorWarning = await this.maybeNavigatorGuard(b.components, perComponent, "buy");
       const max = withSlippage(usdcIn, slippageBps, "max");
       await approveIfNeeded(USDC, max);
       const hash = await w.sendTransaction({
@@ -332,8 +332,8 @@ Returns the best source: the Chainlink NAV feed when fresh, otherwise the 30-min
       });
     }
 
-    const { usdcOut } = await quoteZapRedeem(sim, zap, basket, amount, pools);
-    const navigatorWarning = await this.maybeNavigatorGuard(b.components, "sell", Number(usdcOut) / 1e6);
+    const { usdcOut, perComponent } = await quoteZapRedeem(sim, zap, basket, amount, pools);
+    const navigatorWarning = await this.maybeNavigatorGuard(b.components, perComponent, "sell");
     const min = withSlippage(usdcOut, slippageBps, "min");
     await approveIfNeeded(basket, amount);
     const hash = await w.sendTransaction({
@@ -359,11 +359,14 @@ Returns the best source: the Chainlink NAV feed when fresh, otherwise the 30-min
 
   private async maybeNavigatorGuard(
     components: { symbol: string }[],
+    perComponentUsdc: readonly bigint[],
     side: "buy" | "sell",
-    sizeUsd: number,
   ): Promise<string | undefined> {
     if (!this.cfg.navigatorGuard) return;
-    return enforceNavigatorGuard(components, side, sizeUsd);
+    return enforceNavigatorGuard(
+      components.map((c, i) => ({ symbol: c.symbol, sizeUsd: Number(perComponentUsdc[i] ?? 0n) / 1e6 })),
+      side,
+    );
   }
 }
 
