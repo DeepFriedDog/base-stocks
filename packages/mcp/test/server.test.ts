@@ -2,8 +2,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createPublicClient, http } from "viem";
 import { base } from "viem/chains";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { StocksApi } from "@base-stocks/sdk";
+import { navigatorGuardUrl } from "../src/navigator.js";
 import { createServer, type ServerDeps } from "../src/server.js";
 
 async function connect(deps: ServerDeps) {
@@ -36,6 +37,7 @@ describe("mcp server (unit)", () => {
     const { tools } = await c.listTools();
     expect(tools.map((t) => t.name).sort()).toEqual(
       [
+        "check_swap",
         "get_basket",
         "get_corporate_action",
         "get_portfolio",
@@ -74,6 +76,52 @@ describe("mcp server (unit)", () => {
     const r = await c.callTool({ name: "get_portfolio", arguments: { address: "0x123" } });
     expect(r.isError).toBe(true);
   });
+
+  it("check_swap calls NAVigator's free guard and returns verdict, fair value, quote and spread", async () => {
+    const fetch = vi.fn(
+      async (_url: string | URL | Request) =>
+        new Response(
+          JSON.stringify({
+            verdict: "ok",
+            symbol: "NVDAc",
+            side: "buy",
+            sizeUsd: 1000,
+            fairValue: { price: 180.12, source: "HL_MID" },
+            executable: { avgPx: 180.4, costVsFairBps: 15.5, poolMid: 180.2, priceImpactBps: 4.1, amountOut: 5.54 },
+            reasons: [],
+          }),
+          { status: 200 },
+        ),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const c = await connect(fakeDeps);
+    const r = text(await c.callTool({ name: "check_swap", arguments: { ticker: "NVDA", side: "buy", sizeUsd: 1000 } }));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(String(fetch.mock.calls[0]![0])).toBe(navigatorGuardUrl("NVDA", "buy", 1000));
+    expect(r).toMatchObject({
+      verdict: "ok",
+      ticker: "NVDAc",
+      fairValue: { price: 180.12 },
+      executable: { avgPx: 180.4 },
+      spread: { costVsFairBps: 15.5, priceImpactBps: 4.1, poolMid: 180.2 },
+    });
+  });
+
+  it("check_swap returns a tool error when NAVigator is down", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("unavailable", { status: 503 })),
+    );
+    const c = await connect(fakeDeps);
+    const r = await c.callTool({ name: "check_swap", arguments: { ticker: "NVDA" } });
+    expect(r.isError).toBe(true);
+    expect((r as { content: { text: string }[] }).content[0]!.text).toMatch(/NAVigator check failed/);
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe.skipIf(!process.env.LIVE)("mcp server (live Base mainnet)", () => {

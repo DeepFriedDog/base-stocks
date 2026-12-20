@@ -12,6 +12,7 @@ StockBaskets on Base. No tool signs or sends a transaction.
 | `get_basket` | A StockBasket's composition, NAV per unit, feed freshness, market value per unit and premium/discount |
 | `list_baskets` | All baskets in a BasketFactory |
 | `preview_basket_mint` | Exact stock amounts needed to mint N basket units |
+| `check_swap` | Read-only [NAVigator](https://navigator-stocks.up.railway.app) pre-trade check: `ok` / `warn` / `block` for a ticker, side and USD size |
 | `get_corporate_action` | Dividend/split details by announcement UUID |
 
 Prices are Chainlink total-return values that **freeze when US markets are closed**. Every price

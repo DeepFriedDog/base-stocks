@@ -14,6 +14,7 @@ import {
   readStockPrice,
   type StocksClient,
 } from "@base-stocks/sdk";
+import { checkNavigatorSwap, summarizeNavigatorCheck } from "./navigator.js";
 
 export interface ServerDeps {
   client: StocksClient;
@@ -254,6 +255,28 @@ export function createServer(deps: ServerDeps): McpServer {
           raw: amounts[i] ?? 0n,
         })),
       });
+    },
+  );
+
+  server.registerTool(
+    "check_swap",
+    {
+      title: "Check a swap vs NAVigator fair value",
+      description:
+        "Read-only NAVigator pre-trade check for a Coinbase tokenized stock on Base. Calls the free swap-guard endpoint with a ticker, side and USD size and returns ok / warn / block, fair value, the executable Aerodrome quote and spread. Does not send a transaction.",
+      inputSchema: {
+        ticker: z.string().describe('Ticker with or without the "c" suffix (e.g. "NVDA", "NVDAc") or a token address'),
+        side: z.enum(["buy", "sell"]).default("buy"),
+        sizeUsd: z.number().positive().default(1000).describe("Notional size in USD"),
+      },
+      annotations: READ_ONLY,
+    },
+    async ({ ticker, side, sizeUsd }) => {
+      try {
+        return json(summarizeNavigatorCheck(await checkNavigatorSwap(ticker, side, sizeUsd)));
+      } catch (e) {
+        return fail(`NAVigator check failed: ${(e as Error).message.split("\n")[0]}`);
+      }
     },
   );
 

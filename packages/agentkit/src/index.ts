@@ -26,6 +26,7 @@ import {
   type SimulateClient,
   type StocksClient,
 } from "@base-stocks/sdk";
+import { checkNavigatorSwap, enforceNavigatorGuard, summarizeNavigatorCheck } from "./navigator.js";
 
 export interface BaseStocksActionProviderConfig {
   /** BasketZap to trade through. Defaults to the one deployed on Base mainnet. */
@@ -34,6 +35,12 @@ export interface BaseStocksActionProviderConfig {
   defaultBasket?: Address;
   /** Default slippage for trades, in basis points. Defaults to 100 (1%). */
   slippageBps?: number;
+  /**
+   * When true, ask NAVigator's free swap guard about every basket component
+   * before submitting a trade. Refuses `block` verdicts; if NAVigator is
+   * unreachable the trade still goes through with a warning. Default false.
+   */
+  navigatorGuard?: boolean;
 }
 
 const DEADLINE_SECONDS = 20 * 60;
@@ -62,6 +69,13 @@ const TradeSchema = z.object({
   slippageBps: z.number().int().min(1).max(1000).optional().describe("Max slippage in basis points (100 = 1%)."),
 });
 const QuoteSchema = TradeSchema.extend({ side: z.enum(["buy", "sell"]) });
+const CheckSwapSchema = z.object({
+  ticker: z
+    .string()
+    .describe('Ticker with or without the "c" suffix (e.g. "NVDA", "NVDAc") or the B20 token address'),
+  side: z.enum(["buy", "sell"]).describe("buy = USDC for the stock, sell = the stock for USDC"),
+  sizeUsd: z.number().positive().describe("Notional size in USD"),
+});
 
 /**
  * AgentKit actions for Coinbase tokenized stocks on Base:
@@ -69,6 +83,7 @@ const QuoteSchema = TradeSchema.extend({ side: z.enum(["buy", "sell"]) });
  * - multiplier-correct portfolios
  * - StockBasket NAV vs market value
  * - quoting, buying and selling whole baskets with USDC through BasketZap
+ * - optional NAVigator pre-trade swap check (read-only action, plus opt-in guard on trades)
  */
 export class BaseStocksActionProvider extends ActionProvider<WalletProvider> {
   private readonly cfg: Required<Omit<BaseStocksActionProviderConfig, "zap">> & { zap?: Address };
@@ -81,6 +96,7 @@ export class BaseStocksActionProvider extends ActionProvider<WalletProvider> {
       zap: config.zap ?? BASE_STOCKS_DEPLOYMENTS.basketZap,
       defaultBasket: config.defaultBasket ?? BASE_STOCKS_DEPLOYMENTS.bMAG7,
       slippageBps: config.slippageBps ?? 100,
+      navigatorGuard: config.navigatorGuard ?? false,
     };
   }
 
@@ -202,6 +218,16 @@ Returns the best source: the Chainlink NAV feed when fresh, otherwise the 30-min
         }),
       },
       {
+        name: "base_stocks_check_swap",
+        description:
+          "Read-only NAVigator pre-trade check for a Coinbase tokenized stock on Base. Calls the free swap-guard endpoint with a ticker, side and USD size and returns ok / warn / block, fair value, the executable Aerodrome quote and spread (cost vs fair, impact). Does not send a transaction.",
+        schema: CheckSwapSchema,
+        invoke: run<typeof CheckSwapSchema>(async ({ ticker, side, sizeUsd }) => {
+          const raw = await checkNavigatorSwap(ticker, side, sizeUsd);
+          return json(summarizeNavigatorCheck(raw));
+        }),
+      },
+      {
         name: "base_stocks_buy_basket",
         description: `Buy StockBasket units with USDC from the agent's wallet in one transaction (approves USDC to BasketZap first if needed). Unused USDC is refunded. ${COMPLIANCE}`,
         schema: TradeSchema,
@@ -281,7 +307,8 @@ Returns the best source: the Chainlink NAV feed when fresh, otherwise the 30-min
     };
 
     if (side === "buy") {
-      const { usdcIn } = await quoteZapMint(sim, zap, basket, amount, pools);
+      const { usdcIn, perComponent } = await quoteZapMint(sim, zap, basket, amount, pools);
+      const navigatorWarning = await this.maybeNavigatorGuard(b.components, perComponent, "buy");
       const max = withSlippage(usdcIn, slippageBps, "max");
       await approveIfNeeded(USDC, max);
       const hash = await w.sendTransaction({
@@ -293,10 +320,20 @@ Returns the best source: the Chainlink NAV feed when fresh, otherwise the 30-min
         }),
       });
       await w.waitForTransactionReceipt(hash);
-      return json({ ok: true, side, basket: b.symbol, units, quotedUsdc: Number(usdcIn) / 1e6, maxUsdc: Number(max) / 1e6, tx: hash });
+      return json({
+        ok: true,
+        side,
+        basket: b.symbol,
+        units,
+        quotedUsdc: Number(usdcIn) / 1e6,
+        maxUsdc: Number(max) / 1e6,
+        tx: hash,
+        ...(navigatorWarning ? { navigatorWarning } : {}),
+      });
     }
 
-    const { usdcOut } = await quoteZapRedeem(sim, zap, basket, amount, pools);
+    const { usdcOut, perComponent } = await quoteZapRedeem(sim, zap, basket, amount, pools);
+    const navigatorWarning = await this.maybeNavigatorGuard(b.components, perComponent, "sell");
     const min = withSlippage(usdcOut, slippageBps, "min");
     await approveIfNeeded(basket, amount);
     const hash = await w.sendTransaction({
@@ -308,7 +345,28 @@ Returns the best source: the Chainlink NAV feed when fresh, otherwise the 30-min
       }),
     });
     await w.waitForTransactionReceipt(hash);
-    return json({ ok: true, side, basket: b.symbol, units, quotedUsdc: Number(usdcOut) / 1e6, minUsdc: Number(min) / 1e6, tx: hash });
+    return json({
+      ok: true,
+      side,
+      basket: b.symbol,
+      units,
+      quotedUsdc: Number(usdcOut) / 1e6,
+      minUsdc: Number(min) / 1e6,
+      tx: hash,
+      ...(navigatorWarning ? { navigatorWarning } : {}),
+    });
+  }
+
+  private async maybeNavigatorGuard(
+    components: { symbol: string }[],
+    perComponentUsdc: readonly bigint[],
+    side: "buy" | "sell",
+  ): Promise<string | undefined> {
+    if (!this.cfg.navigatorGuard) return;
+    return enforceNavigatorGuard(
+      components.map((c, i) => ({ symbol: c.symbol, sizeUsd: Number(perComponentUsdc[i] ?? 0n) / 1e6 })),
+      side,
+    );
   }
 }
 
